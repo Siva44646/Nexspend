@@ -162,7 +162,7 @@ export default function Transactions() {
         </Dialog>
       </div>
 
-      <TransactionList />
+      <TransactionList onAddTransaction={() => setIsOpen(true)} />
     </div>
   )
 }
