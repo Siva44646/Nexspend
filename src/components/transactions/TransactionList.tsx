@@ -1,19 +1,27 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getTransactions, type Transaction } from '@/api/transactions'
 import { getCategories } from '@/api/categories'
+import { Link } from 'react-router-dom'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Button } from '@/components/ui/button'
-import { Search, ArrowDownLeft, ArrowUpRight, ArrowRightLeft, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Search, ArrowDownLeft, ArrowUpRight, ArrowRightLeft, ChevronLeft, ChevronRight, Receipt, SearchX, AlertCircle, Plus } from 'lucide-react'
 import { TransactionModal } from './TransactionModal'
 
 interface TransactionListProps {
   accountId?: string
+  onAddTransaction?: () => void
 }
 
-export function TransactionList({ accountId }: TransactionListProps) {
-  const { data: transactions, isLoading } = useQuery({ queryKey: ['transactions'], queryFn: getTransactions })
+export function TransactionList({ accountId, onAddTransaction }: TransactionListProps) {
+  const {
+    data: transactions,
+    isLoading,
+    isError,
+    isFetching,
+    refetch,
+  } = useQuery({ queryKey: ['transactions'], queryFn: getTransactions })
   const { data: categories } = useQuery({ queryKey: ['categories'], queryFn: getCategories })
   
   const [search, setSearch] = useState('')
@@ -26,15 +34,16 @@ export function TransactionList({ accountId }: TransactionListProps) {
   
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null)
 
-  const filteredTransactions = useMemo(() => {
+  const scopedTransactions = useMemo(() => {
     if (!transactions) return []
-    
-    let filtered = transactions
-
-    // Filter by account if specified
     if (accountId) {
-      filtered = filtered.filter(tx => tx.account_id === accountId || tx.transfer_to_account_id === accountId)
+      return transactions.filter(tx => tx.account_id === accountId || tx.transfer_to_account_id === accountId)
     }
+    return transactions
+  }, [transactions, accountId])
+
+  const filteredTransactions = useMemo(() => {
+    let filtered = scopedTransactions
 
     // Filter by type
     if (filterType !== 'all') {
@@ -86,13 +95,43 @@ export function TransactionList({ accountId }: TransactionListProps) {
     }
 
     return filtered
-  }, [transactions, accountId, filterType, filterCategory, filterDate, search])
+  }, [scopedTransactions, filterType, filterCategory, filterDate, search])
+
+  const hasActiveFilters =
+    search.length > 0 ||
+    filterType !== 'all' ||
+    filterCategory !== 'all' ||
+    filterDate !== 'all'
+
+  const handleResetFilters = () => {
+    setSearch('')
+    setFilterType('all')
+    setFilterCategory('all')
+    setFilterDate('all')
+    setCurrentPage(1)
+  }
 
   const totalPages = Math.ceil(filteredTransactions.length / itemsPerPage)
+  const safePage = Math.min(currentPage, Math.max(1, totalPages))
+  const prevAccountIdRef = useRef(accountId)
+
+  useEffect(() => {
+    if (prevAccountIdRef.current !== accountId) {
+      prevAccountIdRef.current = accountId
+      setCurrentPage(1)
+    } else if (totalPages > 0 && currentPage > totalPages) {
+      setCurrentPage(totalPages)
+    }
+  }, [accountId, currentPage, totalPages])
+
   const paginatedTransactions = filteredTransactions.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage
+    (safePage - 1) * itemsPerPage,
+    safePage * itemsPerPage
   )
+
+  const hasCachedData = transactions !== undefined
+  const showFullError = isError && !hasCachedData
+  const showRefreshError = isError && hasCachedData
 
   return (
     <div className="space-y-4">
@@ -103,11 +142,17 @@ export function TransactionList({ accountId }: TransactionListProps) {
             placeholder="Search transactions..." 
             className="pl-8 bg-transparent border-zinc-200 dark:border-zinc-800" 
             value={search}
-            onChange={e => setSearch(e.target.value)}
+            onChange={e => {
+              setSearch(e.target.value)
+              setCurrentPage(1)
+            }}
           />
         </div>
         
-        <Select value={filterDate} onValueChange={setFilterDate}>
+        <Select value={filterDate} onValueChange={v => {
+          setFilterDate(v)
+          setCurrentPage(1)
+        }}>
           <SelectTrigger className="w-full sm:w-[150px] bg-transparent border-zinc-200 dark:border-zinc-800">
             <SelectValue placeholder="Date" />
           </SelectTrigger>
@@ -120,7 +165,10 @@ export function TransactionList({ accountId }: TransactionListProps) {
           </SelectContent>
         </Select>
 
-        <Select value={filterType} onValueChange={setFilterType}>
+        <Select value={filterType} onValueChange={v => {
+          setFilterType(v)
+          setCurrentPage(1)
+        }}>
           <SelectTrigger className="w-full sm:w-[150px] bg-transparent border-zinc-200 dark:border-zinc-800">
             <SelectValue placeholder="Type" />
           </SelectTrigger>
@@ -132,7 +180,10 @@ export function TransactionList({ accountId }: TransactionListProps) {
           </SelectContent>
         </Select>
 
-        <Select value={filterCategory} onValueChange={setFilterCategory}>
+        <Select value={filterCategory} onValueChange={v => {
+          setFilterCategory(v)
+          setCurrentPage(1)
+        }}>
           <SelectTrigger className="w-full sm:w-[150px] bg-transparent border-zinc-200 dark:border-zinc-800">
             <SelectValue placeholder="Category" />
           </SelectTrigger>
@@ -146,11 +197,95 @@ export function TransactionList({ accountId }: TransactionListProps) {
       </div>
 
       <div className="space-y-4">
+        {showRefreshError && (
+          <div
+            role="alert"
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50/70 dark:bg-red-950/30 px-4 py-3 text-sm"
+          >
+            <div className="flex items-start sm:items-center gap-2 min-w-0 text-red-700 dark:text-red-300">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+              <span className="break-words">
+                Couldn&apos;t refresh transactions. Showing your last loaded data.
+              </span>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              className="w-full sm:w-auto shrink-0"
+              onClick={() => void refetch()}
+              disabled={isFetching}
+            >
+              {isFetching ? 'Retrying...' : 'Try again'}
+            </Button>
+          </div>
+        )}
+
         {isLoading ? (
-          <div className="text-center py-10">Loading transactions...</div>
-        ) : paginatedTransactions.length === 0 ? (
-          <div className="text-center py-10 text-muted-foreground bg-card rounded-xl border shadow-sm">
-            No transactions found.
+          <div role="status" className="text-center py-10 text-muted-foreground">Loading transactions...</div>
+        ) : showFullError ? (
+          <div role="alert" className="flex flex-col items-center justify-center text-center px-4 py-12 bg-card rounded-xl border border-dashed shadow-sm">
+            <div className="w-12 h-12 rounded-xl bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400 flex items-center justify-center mb-4">
+              <AlertCircle className="h-6 w-6" aria-hidden="true" />
+            </div>
+            <h3 className="text-base font-semibold">Unable to load transactions</h3>
+            <p className="text-sm text-muted-foreground mt-1 max-w-sm break-words">
+              We couldn&apos;t load your transactions right now. Please check your connection and try again.
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              className="mt-4"
+              onClick={() => void refetch()}
+              disabled={isFetching}
+            >
+              {isFetching ? 'Retrying...' : 'Try again'}
+            </Button>
+          </div>
+        ) : scopedTransactions.length === 0 ? (
+          <div role="status" className="flex flex-col items-center justify-center text-center px-4 py-12 bg-card rounded-xl border-2 border-dashed shadow-sm">
+            <div className="w-12 h-12 rounded-xl bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400 flex items-center justify-center mb-4">
+              <Receipt className="h-6 w-6" aria-hidden="true" />
+            </div>
+            <h3 className="text-base font-semibold">
+              {accountId ? 'No transactions for this account yet' : 'No transactions yet'}
+            </h3>
+            <p className="text-sm text-muted-foreground mt-1 max-w-sm">
+              {accountId
+                ? 'Record an income, expense, or transfer involving this account to see its activity here.'
+                : 'Start tracking your income, expenses, and transfers by adding your first transaction.'}
+            </p>
+            {onAddTransaction ? (
+              <Button
+                onClick={onAddTransaction}
+                className="mt-5 w-full sm:w-auto max-w-full h-auto min-h-9 py-2 whitespace-normal text-center bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white shadow-lg"
+              >
+                <Plus aria-hidden="true" /> Add your first transaction
+              </Button>
+            ) : (
+              <Button
+                asChild
+                className="mt-5 w-full sm:w-auto max-w-full h-auto min-h-9 py-2 whitespace-normal text-center bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white shadow-lg"
+              >
+                <Link to="/transactions">
+                  <Plus aria-hidden="true" /> Add your first transaction
+                </Link>
+              </Button>
+            )}
+          </div>
+        ) : filteredTransactions.length === 0 ? (
+          <div role="status" className="flex flex-col items-center justify-center text-center px-4 py-12 bg-card rounded-xl border border-dashed shadow-sm">
+            <div className="w-12 h-12 rounded-xl bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400 flex items-center justify-center mb-4">
+              <SearchX className="h-6 w-6" aria-hidden="true" />
+            </div>
+            <h3 className="text-base font-semibold">No matching transactions</h3>
+            <p className="text-sm text-muted-foreground mt-1 max-w-sm">
+              No transactions match your current search or filters. Try adjusting them to see more results.
+            </p>
+            {hasActiveFilters && (
+              <Button variant="outline" size="sm" className="mt-4" onClick={handleResetFilters}>
+                Clear filters
+              </Button>
+            )}
           </div>
         ) : (
           <div className="space-y-3">
@@ -201,24 +336,24 @@ export function TransactionList({ accountId }: TransactionListProps) {
         )}
       </div>
 
-      {totalPages > 1 && (
+      {!isLoading && !showFullError && totalPages > 1 && (
         <div className="flex items-center justify-between pt-4">
           <Button 
             variant="outline" 
             size="sm"
-            onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-            disabled={currentPage === 1}
+            onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
+            disabled={safePage === 1}
           >
             <ChevronLeft className="h-4 w-4 mr-1" /> Previous
           </Button>
           <span className="text-sm text-muted-foreground">
-            Page {currentPage} of {totalPages}
+            Page {safePage} of {totalPages}
           </span>
           <Button 
             variant="outline" 
             size="sm"
-            onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-            disabled={currentPage === totalPages}
+            onClick={() => setCurrentPage(Math.min(totalPages, safePage + 1))}
+            disabled={safePage === totalPages}
           >
             Next <ChevronRight className="h-4 w-4 ml-1" />
           </Button>
